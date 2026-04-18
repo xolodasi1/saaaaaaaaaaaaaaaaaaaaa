@@ -9,7 +9,7 @@ const socket = io();
 
 // Кастомный хук для обработки нажатий клавиш клавиатуры
 function usePlayerControls() {
-  const [movement, setMovement] = useState({ forward: false, backward: false, left: false, right: false });
+  const [movement, setMovement] = useState({ forward: false, backward: false, left: false, right: false, jump: false });
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -18,6 +18,7 @@ function usePlayerControls() {
         case 'KeyS': case 'ArrowDown': setMovement(m => ({...m, backward: true})); break;
         case 'KeyA': case 'ArrowLeft': setMovement(m => ({...m, left: true})); break;
         case 'KeyD': case 'ArrowRight': setMovement(m => ({...m, right: true})); break;
+        case 'Space': setMovement(m => ({...m, jump: true})); break;
       }
     };
     const handleKeyUp = (e: KeyboardEvent) => {
@@ -26,6 +27,7 @@ function usePlayerControls() {
         case 'KeyS': case 'ArrowDown': setMovement(m => ({...m, backward: false})); break;
         case 'KeyA': case 'ArrowLeft': setMovement(m => ({...m, left: false})); break;
         case 'KeyD': case 'ArrowRight': setMovement(m => ({...m, right: false})); break;
+        case 'Space': setMovement(m => ({...m, jump: false})); break;
       }
     };
     document.addEventListener('keydown', handleKeyDown);
@@ -126,17 +128,42 @@ function Player() {
   const ref = useRef<THREE.Mesh>(null!);
   const controls = usePlayerControls();
   const speed = 10;
+  const gravity = 30;
+  const jumpForce = 15;
+  const physics = useRef({ vy: 0, isGrounded: true });
   const lastEmit = useRef(0);
 
   useFrame((state, delta) => {
     if (!ref.current) return;
     
+    // --- Движение (X, Z) ---
     const moveZ = (controls.backward ? 1 : 0) - (controls.forward ? 1 : 0);
     const moveX = (controls.right ? 1 : 0) - (controls.left ? 1 : 0);
-    
     const vector = new THREE.Vector3(moveX, 0, moveZ).normalize().multiplyScalar(speed * delta);
     ref.current.position.add(vector);
 
+    // --- Прыжок и Гравитация (Y) ---
+    let currentVy = physics.current.vy;
+    currentVy -= gravity * delta; // Применяем гравитацию вниз
+    ref.current.position.y += currentVy * delta;
+
+    // Проверка пола (центр куба высотой 2 по умолчанию находится на y=1, когда стоит на земле y=0)
+    if (ref.current.position.y <= 1) {
+      ref.current.position.y = 1;
+      currentVy = 0;
+      physics.current.isGrounded = true;
+    } else {
+      physics.current.isGrounded = false;
+    }
+
+    // Инициация прыжка
+    if (controls.jump && physics.current.isGrounded) {
+      currentVy = jumpForce;
+      physics.current.isGrounded = false;
+    }
+    physics.current.vy = currentVy;
+
+    // --- Камера ---
     const targetCameraPos = new THREE.Vector3(
       ref.current.position.x,
       ref.current.position.y + 12,
@@ -145,9 +172,11 @@ function Player() {
     state.camera.position.lerp(targetCameraPos, 0.1);
     state.camera.lookAt(ref.current.position);
 
-    // Сетевая синхронизация: отправляем инфу на сервер
+    // --- Сетевая синхронизация ---
     const now = Date.now();
-    if (now - lastEmit.current > 50 && (moveX !== 0 || moveZ !== 0)) {
+    // Отправляем если движемся по XZ, или если находимся в воздухе (чтобы другие видели наш прыжок)
+    const isMoving = moveX !== 0 || moveZ !== 0 || !physics.current.isGrounded;
+    if (now - lastEmit.current > 50 && isMoving) {
       socket.emit('move', { x: ref.current.position.x, y: ref.current.position.y, z: ref.current.position.z });
       lastEmit.current = now;
     }
@@ -329,6 +358,7 @@ export default function App() {
               <li>[S] / [&darr;] - BACKWARD</li>
               <li>[A] / [&larr;] - LEFT</li>
               <li>[D] / [&rarr;] - RIGHT</li>
+              <li>[SPACE] - JUMP</li>
             </ul>
           </div>
         </main>
