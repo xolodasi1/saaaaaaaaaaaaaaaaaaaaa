@@ -7,6 +7,9 @@ import { io } from 'socket.io-client';
 // Открываем WebSocket-подключение с сервером
 const socket = io();
 
+// Глобальная позиция локального игрока для вычисления чанков
+const playerPosGlobal = new THREE.Vector3();
+
 // Кастомный хук для обработки нажатий клавиш клавиатуры
 function usePlayerControls() {
   const [movement, setMovement] = useState({ forward: false, backward: false, left: false, right: false, jump: false });
@@ -40,35 +43,42 @@ function usePlayerControls() {
   return movement;
 }
 
-// Генерация процедурных текстур для имитации игры без загрузки файлов
-function generateTexture(type: 'grass' | 'wood' | 'leaves') {
+// Генерация процедурных текстур
+function generateTexture(type: 'grass' | 'wood' | 'leaves' | 'water') {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
   
   if (type === 'grass') {
-    ctx.fillStyle = '#3a5a28'; // Фоновый цвет травы
+    ctx.fillStyle = '#3a5a28';
     ctx.fillRect(0, 0, 512, 512);
     for(let i=0; i<8000; i++) {
       ctx.fillStyle = Math.random() > 0.5 ? '#2a451a' : '#4c7335';
       ctx.fillRect(Math.random()*512, Math.random()*512, 2+(Math.random()*4), 2+(Math.random()*4));
     }
   } else if (type === 'wood') {
-    ctx.fillStyle = '#4a3320'; // Фоновый цвет коры
+    ctx.fillStyle = '#4a3320';
     ctx.fillRect(0, 0, 512, 512);
     for(let i=0; i<3000; i++) {
       ctx.fillStyle = '#302012';
       ctx.fillRect(Math.random()*512, Math.random()*512, 2, 20+(Math.random()*30));
     }
   } else if (type === 'leaves') {
-    ctx.fillStyle = '#264a1f'; // Фоновый цвет кроны
+    ctx.fillStyle = '#264a1f';
     ctx.fillRect(0, 0, 512, 512);
     for(let i=0; i<4000; i++) {
       ctx.fillStyle = Math.random() > 0.5 ? '#1b3615' : '#336129';
       ctx.beginPath();
       ctx.arc(Math.random()*512, Math.random()*512, 4+(Math.random()*6), 0, Math.PI*2);
       ctx.fill();
+    }
+  } else if (type === 'water') {
+    ctx.fillStyle = '#10304a'; // Глубокая вода
+    ctx.fillRect(0, 0, 512, 512);
+    for(let i=0; i<3000; i++) {
+      ctx.fillStyle = '#1e5f8c'; // Рябь
+      ctx.fillRect(Math.random()*512, Math.random()*512, 10+(Math.random()*30), Math.random()*3);
     }
   }
   
@@ -78,22 +88,114 @@ function generateTexture(type: 'grass' | 'wood' | 'leaves') {
   return tex;
 }
 
-// Природа: Земля и Деревья
+// === КОМПОНЕНТЫ ИЛЛЮЗИИ БЕСКОНЕЧНОСТИ ===
+
+function InfiniteGround({ tex }: { tex: THREE.Texture }) {
+  const ref = useRef<THREE.Mesh>(null!);
+  useFrame(() => {
+    if (!ref.current) return;
+    // Двигаем меш вместе с игроком, чтобы земля никогда не заканчивалась
+    ref.current.position.x = playerPosGlobal.x;
+    ref.current.position.z = playerPosGlobal.z;
+    // Но смещаем текстуру в обратную сторону, чтобы оставалась иллюзия движения
+    // Текстура повторяется 100 раз на размере 600. Значит 1 тайл = 6 юнитов.
+    tex.offset.x = playerPosGlobal.x / 6;
+    tex.offset.y = -playerPosGlobal.z / 6;
+  });
+  return (
+    <mesh ref={ref} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+      {/* 600x600 - Достаточный размер чтобы перекрыть видимую часть сквозь туман */}
+      <planeGeometry args={[600, 600]} />
+      <meshStandardMaterial map={tex} />
+    </mesh>
+  );
+}
+
+// Бесконечное дерево: если уходит за границу тумана, телепортируется вперед по курсу движения
+function InfiniteTree({ initX, initZ, woodTex, leavesTex }: { initX: number, initZ: number, woodTex: THREE.Texture, leavesTex: THREE.Texture }) {
+  const ref = useRef<THREE.Group>(null!);
+  const scale = useMemo(() => 0.5 + Math.random() * 0.8, []);
+  
+  useFrame(() => {
+    if (!ref.current) return;
+    const dx = playerPosGlobal.x - ref.current.position.x;
+    const dz = playerPosGlobal.z - ref.current.position.z;
+    const limitX = 200;
+    const limitZ = 200;
+    // Оборачивание координат (Treadmill effect)
+    if (dx > limitX) ref.current.position.x += limitX * 2;
+    if (dx < -limitX) ref.current.position.x -= limitX * 2;
+    if (dz > limitZ) ref.current.position.z += limitZ * 2;
+    if (dz < -limitZ) ref.current.position.z -= limitZ * 2;
+  });
+
+  return (
+    <group ref={ref} position={[initX, 0, initZ]} scale={scale}>
+      <mesh position={[0, 1.5, 0]} castShadow>
+        <cylinderGeometry args={[0.4, 0.6, 3, 8]} />
+        <meshStandardMaterial map={woodTex} />
+      </mesh>
+      <mesh position={[0, 4, 0]} castShadow>
+        <dodecahedronGeometry args={[2.5]} />
+        <meshStandardMaterial map={leavesTex} />
+      </mesh>
+    </group>
+  );
+}
+
+// Водоемы (Озера и Реки)
+function InfiniteWaterBody({ initX, initZ, rot, sX, sZ, waterTex }: any) {
+  const ref = useRef<THREE.Mesh>(null!);
+  useFrame(() => {
+    if (!ref.current) return;
+    const dx = playerPosGlobal.x - ref.current.position.x;
+    const dz = playerPosGlobal.z - ref.current.position.z;
+    const limitX = 200;
+    const limitZ = 200;
+    if (dx > limitX) ref.current.position.x += limitX * 2;
+    if (dx < -limitX) ref.current.position.x -= limitX * 2;
+    if (dz > limitZ) ref.current.position.z += limitZ * 2;
+    if (dz < -limitZ) ref.current.position.z -= limitZ * 2;
+  });
+
+  return (
+    <mesh ref={ref} position={[initX, 0.05, initZ]} rotation={[-Math.PI / 2, 0, rot]} scale={[sX, sZ, 1]} receiveShadow>
+      <circleGeometry args={[1, 32]} />
+      <meshStandardMaterial map={waterTex} transparent opacity={0.85} color="#00ffff" />
+    </mesh>
+  );
+}
+
+// Природа: Бесконечный лес и водоемы
 function WorldEnvironment() {
   const textures = useMemo(() => {
     const grass = generateTexture('grass');
-    grass.repeat.set(50, 50);
+    grass.repeat.set(100, 100);
     const wood = generateTexture('wood');
     const leaves = generateTexture('leaves');
-    return { grass, wood, leaves };
+    const water = generateTexture('water');
+    water.repeat.set(5, 5);
+    return { grass, wood, leaves, water };
   }, []);
 
   const treesData = useMemo(() => {
-    return Array.from({ length: 80 }).map(() => ({
-      x: (Math.random() - 0.5) * 150,
-      z: (Math.random() - 0.5) * 150,
-      scale: 0.7 + Math.random() * 0.8
+    return Array.from({ length: 150 }).map(() => ({
+      x: (Math.random() - 0.5) * 400,
+      z: (Math.random() - 0.5) * 400
     }));
+  }, []);
+
+  const waterData = useMemo(() => {
+    return Array.from({ length: 25 }).map(() => {
+      const isRiver = Math.random() > 0.5; // С шансом 50% водоем вытянут как река
+      return {
+        x: (Math.random() - 0.5) * 400,
+        z: (Math.random() - 0.5) * 400,
+        sX: isRiver ? 2 + Math.random() * 5 : 10 + Math.random() * 15,
+        sZ: isRiver ? 50 + Math.random() * 80 : 10 + Math.random() * 15,
+        rot: Math.random() * Math.PI
+      }
+    });
   }, []);
 
   return (
@@ -102,22 +204,14 @@ function WorldEnvironment() {
       <ambientLight intensity={0.6} />
       <directionalLight position={[10, 20, 10]} intensity={1.5} castShadow />
       
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]} receiveShadow>
-        <planeGeometry args={[300, 300]} />
-        <meshStandardMaterial map={textures.grass} />
-      </mesh>
+      <InfiniteGround tex={textures.grass} />
+
+      {waterData.map((data, i) => (
+        <InfiniteWaterBody key={`water-${i}`} initX={data.x} initZ={data.z} sX={data.sX} sZ={data.sZ} rot={data.rot} waterTex={textures.water} />
+      ))}
 
       {treesData.map((data, i) => (
-        <group key={i} position={[data.x, 0, data.z]} scale={data.scale}>
-          <mesh position={[0, 1.5, 0]} castShadow>
-            <cylinderGeometry args={[0.4, 0.6, 3, 8]} />
-            <meshStandardMaterial map={textures.wood} />
-          </mesh>
-          <mesh position={[0, 4, 0]} castShadow>
-            <dodecahedronGeometry args={[2.5]} />
-            <meshStandardMaterial map={textures.leaves} />
-          </mesh>
-        </group>
+        <InfiniteTree key={`tree-${i}`} initX={data.x} initZ={data.z} woodTex={textures.wood} leavesTex={textures.leaves} />
       ))}
     </>
   );
@@ -127,7 +221,7 @@ function WorldEnvironment() {
 function Player() {
   const ref = useRef<THREE.Mesh>(null!);
   const controls = usePlayerControls();
-  const speed = 10;
+  const speed = 15; // Сделал чуть быстрее для исследования огромного мира
   const gravity = 30;
   const jumpForce = 15;
   const physics = useRef({ vy: 0, isGrounded: true });
@@ -144,10 +238,9 @@ function Player() {
 
     // --- Прыжок и Гравитация (Y) ---
     let currentVy = physics.current.vy;
-    currentVy -= gravity * delta; // Применяем гравитацию вниз
+    currentVy -= gravity * delta; 
     ref.current.position.y += currentVy * delta;
 
-    // Проверка пола (центр куба высотой 2 по умолчанию находится на y=1, когда стоит на земле y=0)
     if (ref.current.position.y <= 1) {
       ref.current.position.y = 1;
       currentVy = 0;
@@ -156,12 +249,13 @@ function Player() {
       physics.current.isGrounded = false;
     }
 
-    // Инициация прыжка
     if (controls.jump && physics.current.isGrounded) {
       currentVy = jumpForce;
       physics.current.isGrounded = false;
     }
     physics.current.vy = currentVy;
+
+    playerPosGlobal.copy(ref.current.position);
 
     // --- Камера ---
     const targetCameraPos = new THREE.Vector3(
@@ -174,7 +268,6 @@ function Player() {
 
     // --- Сетевая синхронизация ---
     const now = Date.now();
-    // Отправляем если движемся по XZ, или если находимся в воздухе (чтобы другие видели наш прыжок)
     const isMoving = moveX !== 0 || moveZ !== 0 || !physics.current.isGrounded;
     if (now - lastEmit.current > 50 && isMoving) {
       socket.emit('move', { x: ref.current.position.x, y: ref.current.position.y, z: ref.current.position.z });
@@ -201,7 +294,7 @@ function RemotePlayer({ id, positions }: { id: string, positions: React.MutableR
   useFrame(() => {
     if (ref.current && positions.current[id]) {
       const pos = positions.current[id];
-      ref.current.position.lerp(new THREE.Vector3(pos.x, pos.y, pos.z), 0.2); // Плавная интерполяция
+      ref.current.position.lerp(new THREE.Vector3(pos.x, pos.y, pos.z), 0.2); 
     }
   });
 
@@ -273,6 +366,7 @@ function MultiplayerLayer() {
 export default function App() {
   const [status, setStatus] = useState('CONNECTING...');
   const [activeServer, setActiveServer] = useState<string | null>(null);
+  const [lobbyStats, setLobbyStats] = useState<Record<string, number>>({});
 
   useEffect(() => {
     socket.on('connect', () => setStatus('CONNECTED [LOBBY]'));
@@ -280,9 +374,12 @@ export default function App() {
       setStatus('CONNECTION LOST');
       setActiveServer(null);
     });
+    socket.on('lobby_stats', (stats) => setLobbyStats(stats));
+
     return () => {
       socket.off('connect');
       socket.off('disconnect');
+      socket.off('lobby_stats');
     };
   }, []);
 
@@ -328,7 +425,14 @@ export default function App() {
                   className="group border border-blue-900 p-4 text-left font-mono text-blue-300 hover:bg-blue-900/30 hover:border-blue-500 transition-all flex justify-between focus:outline-none focus:ring-1 focus:ring-blue-500"
                 >
                   <span className="tracking-wide text-blue-400 group-hover:text-blue-200 uppercase">&gt; {server}</span>
-                  <span className="text-blue-800 group-hover:text-blue-400">[ JOIN ]</span>
+                  <div className="flex gap-4">
+                    <span className="text-blue-600 group-hover:text-cyan-400">
+                      [ {lobbyStats[server] || 0} PLAYERS ]
+                    </span>
+                    <span className="text-blue-800 group-hover:text-blue-400">
+                      [ JOIN ]
+                    </span>
+                  </div>
                 </button>
               ))}
             </div>
@@ -341,6 +445,9 @@ export default function App() {
         <main className="flex-1 border border-blue-900 relative outline-none bg-black overflow-hidden flex flex-col" tabIndex={0}>
           <div className="absolute inset-0">
             <Canvas camera={{ position: [0, 10, 15], fov: 60 }} shadows>
+              <color attach="background" args={['#050510']} />
+              <fog attach="fog" args={['#050510', 50, 150]} />
+              
               <WorldEnvironment />
               <Player />
               <MultiplayerLayer />
@@ -349,6 +456,7 @@ export default function App() {
           <div className="absolute top-4 left-4 text-xs z-10 pointer-events-none text-blue-300 drop-shadow-md bg-black/50 p-2 border border-blue-900/50">
             // ACTIVE SERVER: {activeServer}
             <br/>// REALTIME PROCEDURAL TEXTURES ACTIVE
+            <br/>// INFINITE WORLD GEN ACTIVE
             <br/>// MULTIPLAYER OVERRIDE ACTIVE
           </div>
           <div className="absolute bottom-4 left-4 border border-blue-900 p-4 bg-black/80 pointer-events-none z-10">

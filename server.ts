@@ -6,6 +6,15 @@ import path from 'path';
 
 const players: Record<string, { x: number, y: number, z: number, server: string }> = {};
 
+function getStats() {
+  const stats: Record<string, number> = {};
+  Object.keys(players).forEach(id => {
+    const s = players[id].server;
+    stats[s] = (stats[s] || 0) + 1;
+  });
+  return stats;
+}
+
 async function startServer() {
   const app = express();
   const httpServer = createServer(app);
@@ -31,6 +40,8 @@ async function startServer() {
   // Роутинг действий игроков (Socket.io)
   io.on('connection', (socket) => {
     console.log('User connected:', socket.id);
+    // При подключении отправляем текущую статистику
+    socket.emit('lobby_stats', getStats());
 
     socket.on('join_server', (serverName) => {
       // Если уже был на другом сервере - уходим
@@ -52,6 +63,9 @@ async function startServer() {
       // Говорим остальным, что пришел новый игрок
       socket.to(serverName).emit('player_joined', { id: socket.id, x: 0, y: 1, z: 0 });
       console.log(`User ${socket.id} joined ${serverName}`);
+      
+      // Обновляем стату для всех в лобби
+      io.emit('lobby_stats', getStats());
     });
 
     socket.on('move', (pos) => {
@@ -70,6 +84,7 @@ async function startServer() {
         socket.leave(p.server);
         socket.to(p.server).emit('player_left', socket.id);
         delete players[socket.id];
+        io.emit('lobby_stats', getStats());
       }
     });
 
@@ -79,6 +94,7 @@ async function startServer() {
       if (p) {
         socket.to(p.server).emit('player_left', socket.id);
         delete players[socket.id];
+        io.emit('lobby_stats', getStats());
       }
     });
   });
@@ -89,3 +105,4 @@ async function startServer() {
 }
 
 startServer();
+
